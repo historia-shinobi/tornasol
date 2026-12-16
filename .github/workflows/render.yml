@@ -17,11 +17,14 @@ on:
           - SecCap5
           - SecCap6
           - UzushioPrueba30s
-      workers:
-        description: "Workers para una composicion individual (1-20)"
+      profile:
+        description: "Perfil de workers: standard (10) o fast (20)"
         required: true
-        default: "10"
-        type: string
+        default: "standard"
+        type: choice
+        options:
+          - standard
+          - fast
 
 permissions:
   contents: write
@@ -48,16 +51,6 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Cache Bun and project dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            project/node_modules
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
       - name: Decrypt project bundle
         env:
           BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
@@ -71,16 +64,34 @@ jobs:
           tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
           rm -f "$RUNNER_TEMP/project.tar.gz"
 
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('project/package.json', 'project/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
       - name: Install project dependencies
         working-directory: project
         run: bun install --frozen-lockfile
+
+      - name: Restore Remotion bundle cache
+        id: serve-cache
+        uses: actions/cache@v4
+        with:
+          path: project/serve
+          key: ${{ runner.os }}-serve-${{ hashFiles('bundle/project.tar.gz.enc') }}
 
       - name: Plan chunks and build Remotion bundle
         id: plan
         working-directory: project
         env:
           TARGET: ${{ inputs.composition }}
-          WORKERS: ${{ inputs.workers }}
+          PROFILE: ${{ inputs.profile }}
+          SERVE_CACHE_HIT: ${{ steps.serve-cache.outputs.cache-hit }}
         run: node github/plan.mjs
 
       - name: Encrypt runtime payload
@@ -124,16 +135,6 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Cache Bun and project dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            project/node_modules
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
       - name: Decrypt project bundle
         env:
           BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
@@ -146,6 +147,16 @@ jobs:
             -pass env:BUNDLE_KEY
           tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
           rm -f "$RUNNER_TEMP/project.tar.gz"
+
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('project/package.json', 'project/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install project dependencies
         working-directory: project
@@ -225,16 +236,6 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Cache Bun and project dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            project/node_modules
-            ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
       - name: Decrypt project bundle
         env:
           BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
@@ -247,6 +248,16 @@ jobs:
             -pass env:BUNDLE_KEY
           tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
           rm -f "$RUNNER_TEMP/project.tar.gz"
+
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('project/package.json', 'project/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Install project dependencies
         working-directory: project
