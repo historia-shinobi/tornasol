@@ -17,42 +17,20 @@ on:
           - SecCap5
           - SecCap6
           - UzushioPrueba30s
+      workers:
+        description: "Workers para una composicion individual (1-20)"
+        required: true
+        default: "10"
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  plan:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set.outputs.matrix }}
-    steps:
-      - id: set
-        env:
-          TARGET: ${{ inputs.composition }}
-        run: |
-          if [ "$TARGET" = "all" ]; then
-            echo 'matrix={"include":[{"id":"SecCap1"},{"id":"SecCap2"},{"id":"SecCap3"},{"id":"SecCap4"},{"id":"SecCap5"},{"id":"SecCap6"}]}' >> "$GITHUB_OUTPUT"
-          else
-            case "$TARGET" in
-              ReplicaDavidB|SecCap1|SecCap2|SecCap3|SecCap4|SecCap5|SecCap6|UzushioPrueba30s)
-                printf 'matrix={"include":[{"id":"%s"}]}\n' "$TARGET" >> "$GITHUB_OUTPUT"
-                ;;
-              *)
-                echo "Composicion no permitida: $TARGET" >&2
-                exit 1
-                ;;
-            esac
-          fi
-
-  render:
-    needs: plan
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -61,10 +39,15 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install Chromium system fonts
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
 
       - name: Decrypt project bundle
         env:
@@ -79,20 +62,171 @@ jobs:
           tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
           rm -f "$RUNNER_TEMP/project.tar.gz"
 
-      - name: Render composition
+      - name: Install project dependencies
+        working-directory: project
+        run: bun install --frozen-lockfile
+
+      - name: Plan chunks and build Remotion bundle
+        id: plan
         working-directory: project
         env:
-          COMPOSITION: ${{ matrix.id }}
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile
-          mkdir -p out
-          bunx remotion render "$COMPOSITION" "out/${COMPOSITION}.mp4" --concurrency=4
+          TARGET: ${{ inputs.composition }}
+          WORKERS: ${{ inputs.workers }}
+        run: node github/plan.mjs
 
-      - name: Upload MP4 artifact
+      - name: Upload plan
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.id }}
-          path: project/out/${{ matrix.id }}.mp4
+          name: plan
+          path: project/plan.json
+          retention-days: 1
+
+      - name: Upload Remotion bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: serve
+          path: project/serve
+          retention-days: 1
+
+  render:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Decrypt project bundle
+        env:
+          BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p project
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in bundle/project.tar.gz.enc \
+            -out "$RUNNER_TEMP/project.tar.gz" \
+            -pass env:BUNDLE_KEY
+          tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
+          rm -f "$RUNNER_TEMP/project.tar.gz"
+
+      - name: Install project dependencies
+        working-directory: project
+        run: bun install --frozen-lockfile
+
+      - name: Download Remotion bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: serve
+          path: project/serve
+
+      - name: Install Chromium system fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Render chunk
+        working-directory: project
+        env:
+          COMPOSITION: ${{ matrix.composition }}
+          CHUNK_NAME: ${{ matrix.chunkName }}
+          START: ${{ matrix.start }}
+          END: ${{ matrix.end }}
+          CONCURRENCY: "4"
+          X264_PRESET: veryfast
+        run: node github/render-chunk.mjs
+
+      - name: Upload chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.chunkName }}
+          path: |
+            project/out/${{ matrix.chunkName }}.ts
+            project/out/${{ matrix.chunkName }}.aac
+          if-no-files-found: error
+          retention-days: 1
+
+  combine:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun and project dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bundle/project.tar.gz.enc') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Decrypt project bundle
+        env:
+          BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p project
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in bundle/project.tar.gz.enc \
+            -out "$RUNNER_TEMP/project.tar.gz" \
+            -pass env:BUNDLE_KEY
+          tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
+          rm -f "$RUNNER_TEMP/project.tar.gz"
+
+      - name: Install project dependencies
+        working-directory: project
+        run: bun install --frozen-lockfile
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: plan
+
+      - name: Download chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+          path: chunks
+
+      - name: Combine chunks
+        working-directory: project
+        env:
+          PLAN_PATH: ${{ github.workspace }}/plan/plan.json
+          CHUNKS_DIR: ${{ github.workspace }}/chunks
+          OUT_DIR: ${{ github.workspace }}/out
+        run: node github/combine.mjs
+
+      - name: Upload final MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: result
+          path: out/*.mp4
           if-no-files-found: error
           retention-days: 7
