@@ -1,9 +1,7 @@
 # Ignorar todo lo que no sea lo unico que se sube al repo publico:
-# el workflow minimo y el bundle cifrado ya versionados.
+# el workflow minimo. Los bundles no se versionan nunca.
 /*
 !.gitignore
 !/.github/
 !/.github/workflows/
 !/.github/workflows/render.yml
-!/bundle/
-!/bundle/project.tar.gz.enc
