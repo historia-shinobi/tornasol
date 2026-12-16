@@ -210,7 +210,7 @@ jobs:
           CHUNK_NAME: ${{ matrix.chunkName }}
           START: ${{ matrix.start }}
           END: ${{ matrix.end }}
-          CONCURRENCY: "4"
+          CONCURRENCY: "3"
           X264_PRESET: veryfast
           LOG_LEVEL: ${{ inputs.log_level }}
         run: node github/render-chunk.mjs
@@ -430,3 +430,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete bundle --repo "${{ github.repository }}" --yes --cleanup-tag || true
+
