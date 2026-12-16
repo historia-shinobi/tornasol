@@ -25,6 +25,19 @@ on:
         options:
           - standard
           - fast
+      log_level:
+        description: "Nivel de log de Remotion"
+        required: true
+        default: "info"
+        type: choice
+        options:
+          - info
+          - verbose
+      benchmark:
+        description: "Solo benchmark de concurrencia (no renderiza video)"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -65,6 +78,7 @@ jobs:
           rm -f "$RUNNER_TEMP/project.tar.gz"
 
       - name: Cache Bun and project dependencies
+        id: deps-cache
         uses: actions/cache@v4
         with:
           path: |
@@ -75,6 +89,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install project dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         working-directory: project
         run: bun install --frozen-lockfile
 
@@ -116,6 +131,7 @@ jobs:
 
   render:
     needs: prepare
+    if: ${{ !inputs.benchmark }}
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -149,6 +165,7 @@ jobs:
           rm -f "$RUNNER_TEMP/project.tar.gz"
 
       - name: Cache Bun and project dependencies
+        id: deps-cache
         uses: actions/cache@v4
         with:
           path: |
@@ -159,6 +176,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install project dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         working-directory: project
         run: bun install --frozen-lockfile
 
@@ -194,6 +212,7 @@ jobs:
           END: ${{ matrix.end }}
           CONCURRENCY: "4"
           X264_PRESET: veryfast
+          LOG_LEVEL: ${{ inputs.log_level }}
         run: node github/render-chunk.mjs
 
       - name: Encrypt chunk
@@ -221,6 +240,7 @@ jobs:
 
   combine:
     needs: render
+    if: ${{ !inputs.benchmark }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -250,6 +270,7 @@ jobs:
           rm -f "$RUNNER_TEMP/project.tar.gz"
 
       - name: Cache Bun and project dependencies
+        id: deps-cache
         uses: actions/cache@v4
         with:
           path: |
@@ -260,6 +281,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install project dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         working-directory: project
         run: bun install --frozen-lockfile
 
@@ -335,8 +357,71 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  benchmark:
+    needs: prepare
+    if: ${{ inputs.benchmark }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download encrypted project bundle from temporary release
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/bundle/project.tar.gz.enc" \
+            -o bundle/project.tar.gz.enc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Decrypt project bundle
+        env:
+          BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p project
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in bundle/project.tar.gz.enc \
+            -out "$RUNNER_TEMP/project.tar.gz" \
+            -pass env:BUNDLE_KEY
+          tar -xzf "$RUNNER_TEMP/project.tar.gz" -C project
+          rm -f "$RUNNER_TEMP/project.tar.gz"
+
+      - name: Cache Bun and project dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('project/package.json', 'project/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install project dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        working-directory: project
+        run: bun install --frozen-lockfile
+
+      - name: Install Chromium system fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Run concurrency benchmark
+        working-directory: project
+        env:
+          TARGET: ${{ inputs.composition }}
+        run: |
+          set -euo pipefail
+          COMPOSITION="$TARGET"
+          if [ "$COMPOSITION" = "all" ]; then COMPOSITION="UzushioPrueba30s"; fi
+          bunx remotion benchmark src/index.ts "$COMPOSITION" \
+            --frames=0-149 --concurrencies=2,3,4 --runs=1 --log=verbose
+
   cleanup:
-    needs: [prepare, render, combine]
+    needs: [prepare, render, combine, benchmark]
     if: always()
     runs-on: ubuntu-latest
     steps:
