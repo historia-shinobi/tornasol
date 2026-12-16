@@ -74,18 +74,24 @@ jobs:
           WORKERS: ${{ inputs.workers }}
         run: node github/plan.mjs
 
-      - name: Upload plan
-        uses: actions/upload-artifact@v4
-        with:
-          name: plan
-          path: project/plan.json
-          retention-days: 1
+      - name: Encrypt runtime payload
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          tar -czf "$RUNNER_TEMP/payload.tar.gz" -C project serve plan.json
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in "$RUNNER_TEMP/payload.tar.gz" \
+            -out artifacts/payload.tar.gz.enc \
+            -pass env:VIDEO_KEY
+          rm -f "$RUNNER_TEMP/payload.tar.gz"
 
-      - name: Upload Remotion bundle
+      - name: Upload encrypted payload
         uses: actions/upload-artifact@v4
         with:
-          name: serve
-          path: project/serve
+          name: payload
+          path: artifacts/payload.tar.gz.enc
           retention-days: 1
 
   render:
@@ -131,11 +137,23 @@ jobs:
         working-directory: project
         run: bun install --frozen-lockfile
 
-      - name: Download Remotion bundle
+      - name: Download encrypted payload
         uses: actions/download-artifact@v4
         with:
-          name: serve
-          path: project/serve
+          name: payload
+          path: payload
+
+      - name: Decrypt payload
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+        run: |
+          set -euo pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in payload/payload.tar.gz.enc \
+            -out "$RUNNER_TEMP/payload.tar.gz" \
+            -pass env:VIDEO_KEY
+          tar -xzf "$RUNNER_TEMP/payload.tar.gz" -C project
+          rm -f "$RUNNER_TEMP/payload.tar.gz"
 
       - name: Install Chromium system fonts
         run: |
@@ -153,13 +171,26 @@ jobs:
           X264_PRESET: veryfast
         run: node github/render-chunk.mjs
 
-      - name: Upload chunk
+      - name: Encrypt chunk
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+          CHUNK_NAME: ${{ matrix.chunkName }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          tar -czf "$RUNNER_TEMP/${CHUNK_NAME}.tar.gz" \
+            -C project/out "${CHUNK_NAME}.ts" "${CHUNK_NAME}.aac"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in "$RUNNER_TEMP/${CHUNK_NAME}.tar.gz" \
+            -out "artifacts/${CHUNK_NAME}.tar.gz.enc" \
+            -pass env:VIDEO_KEY
+          rm -f "$RUNNER_TEMP/${CHUNK_NAME}.tar.gz"
+
+      - name: Upload encrypted chunk
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.chunkName }}
-          path: |
-            project/out/${{ matrix.chunkName }}.ts
-            project/out/${{ matrix.chunkName }}.aac
+          path: artifacts/${{ matrix.chunkName }}.tar.gz.enc
           if-no-files-found: error
           retention-days: 1
 
@@ -202,31 +233,74 @@ jobs:
         working-directory: project
         run: bun install --frozen-lockfile
 
-      - name: Download plan
+      - name: Download encrypted payload
         uses: actions/download-artifact@v4
         with:
-          name: plan
-          path: plan
+          name: payload
+          path: payload
 
-      - name: Download chunks
+      - name: Decrypt plan
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p plan
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in payload/payload.tar.gz.enc \
+            -out "$RUNNER_TEMP/payload.tar.gz" \
+            -pass env:VIDEO_KEY
+          tar -xzf "$RUNNER_TEMP/payload.tar.gz" -C plan plan.json
+          rm -f "$RUNNER_TEMP/payload.tar.gz"
+
+      - name: Download encrypted chunks
         uses: actions/download-artifact@v4
         with:
           pattern: chunk-*
           merge-multiple: true
           path: chunks
 
+      - name: Decrypt chunks
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p chunks_dec
+          for f in chunks/*.tar.gz.enc; do
+            base=$(basename "$f" .tar.gz.enc)
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in "$f" \
+              -out "$RUNNER_TEMP/$base.tar.gz" \
+              -pass env:VIDEO_KEY
+            tar -xzf "$RUNNER_TEMP/$base.tar.gz" -C chunks_dec
+            rm -f "$RUNNER_TEMP/$base.tar.gz"
+          done
+
       - name: Combine chunks
         working-directory: project
         env:
           PLAN_PATH: ${{ github.workspace }}/plan/plan.json
-          CHUNKS_DIR: ${{ github.workspace }}/chunks
+          CHUNKS_DIR: ${{ github.workspace }}/chunks_dec
           OUT_DIR: ${{ github.workspace }}/out
         run: node github/combine.mjs
 
-      - name: Upload final MP4
+      - name: Encrypt final MP4
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          for f in out/*.mp4; do
+            base=$(basename "$f" .mp4)
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+              -in "$f" \
+              -out "artifacts/${base}.mp4.enc" \
+              -pass env:VIDEO_KEY
+          done
+
+      - name: Upload encrypted final MP4
         uses: actions/upload-artifact@v4
         with:
           name: result
-          path: out/*.mp4
+          path: artifacts/*.mp4.enc
           if-no-files-found: error
           retention-days: 7
