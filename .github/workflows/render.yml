@@ -17,6 +17,7 @@ on:
           - SecCap5
           - SecCap6
           - UzushioPrueba30s
+          - UzushioParte2
       profile:
         description: "Perfil de workers: standard (10) o fast (20)"
         required: true
